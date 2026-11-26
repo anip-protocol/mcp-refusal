@@ -35,22 +35,52 @@ def needs_approval(arguments, ctx):
     return None
 ```
 
-## Client
+A guard may also return `Refused(refusal, message)` to put the server's own explanation before the object's sentence.
 
-Automatic recovery is off unless the application names the tool. It covers only `retry_now` and `wait_then_retry`, within the caps (2 retries, 60 seconds per wait). Every other refusal goes to `on_refusal` with the reason.
+### What a guard sees
+
+The guard runs before the SDK validates the arguments. It gets a copy of the arguments exactly as the client sent them, before validation or coercion, and `{}` for a call without arguments. With the SDK's default validation a parameter typed `int` also accepts `"5000"`, and one typed `bool` accepts `"yes"`, `"on"` or `1`; the body gets the coerced value, but the guard sees the raw one. Declare strict parameter types (`Annotated[int, Strict()]`, `StrictBool`), or treat any unexpected type as a reason to refuse or raise. Raising fails closed: the tool does not run and the client gets a plain error without the object. In the example above, `"5000"` makes the comparison raise a `TypeError`, so that call fails closed. A guard that returns anything other than a `Refusal`, a `Refused` or `None` fails closed the same way. Both failures are logged to `mcp_refusal.server`. A guard must not change state; it only decides.
+
+### Refusing from inside the tool
+
+When the decision needs the tool's own work, decorate the tool with `refusable` and raise `Refused`:
 
 ```python
+from mcp_refusal import Refused
+
+@server.tool()
+@refusals.refusable
+def close_account(account: str) -> str:
+    if account == "treasury":
+        raise Refused(Refusal(type="policy_denied", action=Action.CONTACT_SERVICE_OWNER),
+                      "The treasury account cannot be closed.")
+    return "closed"
+```
+
+Raising `Refused` asserts that the tool made no change before the raise, so raise it only before any change. A failure after a change is a plain error. Put `@server.tool()` above `@refusals.refusable`. Raising `Refused` without the decorator, or with the order swapped, gives a plain "Error executing tool" result with no object. A tool may also return `refusal_result(refusal, message)` directly.
+
+## Client
+
+Automatic recovery is off unless the application names the tool. It covers only `retry_now` and `wait_then_retry`, within the caps (2 retries, 60 seconds per wait). Every other refusal goes to `on_refusal` with the reason: the client hands the object to the application.
+
+```python
+import anyio
 from mcp.client import Client
 from mcp_refusal import RecoveryPolicy, RefusalClientExtension, call_with_recovery
 
 def on_refusal(refusal, result, reason):
     print(f"refused ({refusal.type}): {reason}")
 
-async with Client(server, extensions=[RefusalClientExtension()]) as client:
-    policy = RecoveryPolicy(automate=frozenset({"transfer"}))
-    args = {"from_account": "alice", "to_account": "bob", "amount": 2000}
-    result = await call_with_recovery(client, "transfer", args, policy, on_refusal)
+async def main():
+    async with Client(server, extensions=[RefusalClientExtension()]) as client:
+        policy = RecoveryPolicy(automate=frozenset({"transfer"}))
+        args = {"from_account": "alice", "to_account": "bob", "amount": 2000}
+        result = await call_with_recovery(client, "transfer", args, policy, on_refusal)
+
+anyio.run(main)
 ```
+
+To read the object yourself, call `parse_refusal(result)`. It does not check negotiation: check `server_supports(client)` first, as `call_with_recovery` does, and ignore objects from a server that did not advertise the same revision.
 
 ## More
 
