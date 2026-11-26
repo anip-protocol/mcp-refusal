@@ -18,6 +18,7 @@ def test_demo_runs_all_scenarios():
     needles = [
         "Scenario 1",
         "Scenario 2",
+        "needs approval from role:treasury-approver",
         "Scenario 3",
         "Scenario 4",
         "retryAfter 3600 exceeds maxWait 60",

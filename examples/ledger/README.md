@@ -8,12 +8,13 @@ recovers from the refusals it is allowed to and hands the rest over.
     .venv/bin/python examples/ledger/client.py
 
 It runs five scenarios (about six seconds), prints a transcript, and exits 0 when each one ends as
-expected. Every scenario gets a fresh state file in a temporary directory and its own server process.
+expected: the right ending and reason, and the whole final state as expected (a handed-over call
+leaves every balance as it was). Every scenario gets a fresh state file in a temporary directory and its own server process.
 
 | # | Server behaviour | What the client does |
 |---|------------------|----------------------|
-| 1 | First call is rate limited (`retryAfter` 2) | Waits 2 s, retries, succeeds; alice ends at 4900 |
-| 2 | Amount over 1000 needs approval | Hands over (`approve_then_retry`); balances unchanged |
+| 1 | First call is rate limited (`retryAfter` 2) | Waits 2 s, retries, succeeds; alice ends at 4900, bob at 100 |
+| 2 | Amount over 1000 needs approval | Hands over (`approve_then_retry`) and prints who must approve; balances unchanged |
 | 3 | Source account is closed | Hands over (`terminal`); balances unchanged |
 | 4 | `--misbehave long-wait`: `retryAfter` 3600 | Hands over without waiting (exceeds `maxWait` 60) |
 | 5 | `--misbehave always-wait`: `retryAfter` 1 forever | Two retries, then hands over (retry limit of 2) |
