@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
@@ -24,6 +26,18 @@ def load() -> dict:
     return json.loads(STATE.read_text())
 
 
+def save(state: dict) -> None:
+    """Write to a temporary file beside the state file, then replace it atomically."""
+    fd, tmp = tempfile.mkstemp(dir=STATE.parent, prefix=STATE.name + ".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, STATE)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 @ext.guard("transfer")
 def guard(arguments: dict, ctx) -> Refusal | None:
     global calls
@@ -35,7 +49,8 @@ def guard(arguments: dict, ctx) -> Refusal | None:
         return Refusal(type="rate_limited", action=Action.WAIT_AND_RETRY, retry_after=1)
     if arguments.get("from_account") in load().get("closed", []):
         return Refusal(type="account_closed", action=Action.CONTACT_SERVICE_OWNER)
-    if arguments.get("amount", 0) > 1000:
+    amount = arguments.get("amount")
+    if isinstance(amount, int) and not isinstance(amount, bool) and amount > 1000:
         return Refusal(
             type="approval_required",
             action=Action.REQUEST_APPROVAL,
@@ -50,11 +65,18 @@ def guard(arguments: dict, ctx) -> Refusal | None:
 def transfer(from_account: str, to_account: str, amount: int) -> str:
     """Move money between two accounts."""
     state = load()
-    if state.get(from_account, 0) < amount:
+    if amount <= 0:
+        raise ValueError("amount must be a positive integer")
+    for name in (from_account, to_account):
+        if name == "closed" or not isinstance(state.get(name), int):
+            raise ValueError(f"unknown account {name!r}")
+    if from_account == to_account:
+        raise ValueError("from_account and to_account must differ")
+    if state[from_account] < amount:
         raise ValueError(f"{from_account} has insufficient funds")
     state[from_account] -= amount
-    state[to_account] = state.get(to_account, 0) + amount
-    STATE.write_text(json.dumps(state))
+    state[to_account] += amount
+    save(state)
     return f"moved {amount} from {from_account} to {to_account}"
 
 
