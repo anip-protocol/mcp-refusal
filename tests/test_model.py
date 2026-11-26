@@ -120,6 +120,53 @@ def test_retry_after_zero_accepted():
      "Refused: t. Approval is needed (from role:x)."),
     (Refusal(type="t", action=Action.REQUEST_APPROVAL), "Refused: t. Approval is needed."),
     (Refusal(type="t", action=Action.CONTACT_SERVICE_OWNER),
-     "Refused: t. Contact the service owner; this cannot be resolved automatically.")])
+     "Refused: t. Contact the service owner; this cannot be resolved automatically."),
+    (Refusal(type="t", action=Action.PROVIDE_CREDENTIALS, grantable_by="role:x"),
+     "Refused: t. Credentials are needed (from role:x); a person must provide them."),
+    (Refusal(type="t", action=Action.REQUEST_BROADER_SCOPE, required_scopes=("a",),
+             grantable_by="role:x"),
+     "Refused: t. A broader scope is needed (a) (from role:x); the user must consent."),
+    (Refusal(type="t", action=Action.RETRY_NOW, grantable_by="role:x"),
+     "Refused: t. Retry now. What is missing can be granted (from role:x)."),
+    (Refusal(type="t", action=Action.WAIT_AND_RETRY, retry_after=5, grantable_by="role:x"),
+     "Refused: t. Retry after 5 seconds. What is missing can be granted (from role:x)."),
+    (Refusal(type="t", action=Action.REVALIDATE_STATE, grantable_by="role:x"),
+     "Refused: t. Re-read the current state before trying again."
+     " What is missing can be granted (from role:x)."),
+    (Refusal(type="t", action=Action.CONTACT_SERVICE_OWNER, grantable_by="role:x"),
+     "Refused: t. Contact the service owner; this cannot be resolved automatically."
+     " What is missing can be granted (from role:x).")])
 def test_text_exact(refusal, expected):
     assert refusal.text() == expected
+
+
+@pytest.mark.parametrize("action", list(Action))
+def test_text_names_grantable_by_for_every_action(action):
+    kwargs = {"required_scopes": ("a",)} if action is Action.REQUEST_BROADER_SCOPE else {}
+    text = Refusal(type="t", action=action, grantable_by="role:x", **kwargs).text()
+    assert "(from role:x)" in text
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400)], ids=["huge", "huge-negative"])
+def test_huge_retry_after_is_malformed_not_overflow(value):
+    with pytest.raises(MalformedRefusal):
+        Refusal.from_wire({**BASE, "retryAfter": value})
+
+
+def test_large_but_finite_integer_retry_after_accepted():
+    assert Refusal.from_wire({**BASE, "retryAfter": 10**300}).retry_after == 10**300
+
+
+@pytest.mark.parametrize("char", [
+    "\u2028", "\u2029", "\u0085", "\u0080", "\u009f", "\u202e", "\u202a", "\u200e",
+    "\u200f", "\u2066", "\u2069", "\x00", "\x1f", "\x7f", "\n"])
+def test_unicode_control_characters_rejected(char):
+    with pytest.raises(MalformedRefusal):
+        Refusal.from_wire({**BASE, "grantableBy": f"role:admin{char}x"})
+    with pytest.raises(MalformedRefusal):
+        Refusal.from_wire({**SCOPE, "requiredScopes": [f"s{char}"]})
+
+
+@pytest.mark.parametrize("value", ["role:admin", "rôle:café", "role:ádmin x", "\u00a0role"])
+def test_ordinary_unicode_accepted(value):
+    assert Refusal.from_wire({**BASE, "grantableBy": value}).grantable_by == value

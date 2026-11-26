@@ -225,3 +225,67 @@ async def test_end_to_end_in_process():
         )
     assert not result.is_error
     assert len(seen) == 2 and rec.sleeps == [0] and rec.handed == []
+
+
+def test_parse_refusal_huge_retry_after_is_none():
+    r = refused(WAIT1)
+    r.meta = {IDENTIFIER: {**WAIT1.to_wire(), "retryAfter": 10**400}}
+    assert parse_refusal(r) is None
+
+
+def test_parse_refusal_never_raises():
+    class Hostile(dict):
+        def __iter__(self):
+            raise RuntimeError("hostile")
+
+        def keys(self):
+            raise RuntimeError("hostile")
+
+    r = refused(WAIT1)
+    r.meta = {IDENTIFIER: Hostile(WAIT1.to_wire())}
+    assert parse_refusal(r) is None
+
+
+async def test_huge_retry_after_does_not_crash_recovery():
+    r = refused(WAIT1)
+    r.meta = {IDENTIFIER: {**WAIT1.to_wire(), "retryAfter": 10**400}}
+    result, rec = await run(Fake([r]), AUTO)
+    assert result is r and rec.handed == [] and rec.sleeps == []
+
+
+async def test_max_retries_zero_hands_over_at_once():
+    fake = Fake([refused(WAIT1)])
+    _, rec = await run(fake, RecoveryPolicy(automate=frozenset({"transfer"}), max_retries=0))
+    assert len(fake.calls) == 1 and rec.sleeps == []
+    assert rec.handed[0][2] == "retry limit of 0 reached"
+
+
+def test_policy_converts_a_set_to_frozenset():
+    policy = RecoveryPolicy(automate={"transfer"}, max_wait=5)
+    assert policy.automate == frozenset({"transfer"})
+    assert isinstance(policy.automate, frozenset)
+    assert policy.max_wait == 5.0 and isinstance(policy.max_wait, float)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"automate": "transfer"},
+        {"automate": ["transfer"]},
+        {"automate": frozenset({1})},
+        {"max_retries": -1},
+        {"max_retries": True},
+        {"max_retries": 1.5},
+        {"max_retries": "2"},
+        {"max_wait": float("nan")},
+        {"max_wait": float("inf")},
+        {"max_wait": -1.0},
+        {"max_wait": True},
+        {"max_wait": "60"},
+        {"max_wait": 10**400},
+    ],
+    ids=lambda kw: f"{next(iter(kw))}={next(iter(kw.values()))!r}"[:40],
+)
+def test_policy_rejects_invalid_values(kwargs):
+    with pytest.raises((TypeError, ValueError)):
+        RecoveryPolicy(**kwargs)

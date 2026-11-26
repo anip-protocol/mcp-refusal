@@ -13,7 +13,12 @@ REVISION = "0.1"
 SETTINGS = {"revision": REVISION}
 
 _TYPE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Characters a bounded string must not contain: Unicode general category Cc
+# (U+0000-U+001F, U+007F-U+009F), Zl (U+2028), Zp (U+2029), and the bidirectional
+# controls U+200E, U+200F, U+202A-U+202E and U+2066-U+2069.
+_CONTROL_RE = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
 _MAX_STRING = 200
 _MAX_SCOPES = 32
 _WIRE_FIELDS = frozenset(
@@ -69,7 +74,8 @@ def _bounded_string(value: Any, name: str) -> str:
     return value
 
 
-def _format_number(value: float) -> str:
+def format_number(value: float) -> str:
+    """Render seconds without a trailing ``.0``: ``30`` for 30.0, ``1.5`` for 1.5."""
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
@@ -95,7 +101,11 @@ class Refusal:
             value = self.retry_after
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise MalformedRefusal("retryAfter must be a number")
-            if not math.isfinite(value) or value < 0:
+            try:
+                finite = math.isfinite(float(value))
+            except OverflowError:
+                finite = False  # an integer too large for an IEEE 754 double
+            if not finite or value < 0:
                 raise MalformedRefusal("retryAfter must be finite and >= 0")
 
         if self.required_scopes is not None:
@@ -167,7 +177,13 @@ class Refusal:
         )
 
     def text(self) -> str:
+        """The sentence that states what the object says, for the result's text content.
+
+        ``grantableBy``, when present, appears as ``(from <grantableBy>)``.
+        """
         head = f"Refused: {self.type}. "
+        who = f" (from {self.grantable_by})" if self.grantable_by is not None else ""
+        named = False
         match self.action:
             case Action.RETRY_NOW:
                 tail = "Retry now."
@@ -175,17 +191,21 @@ class Refusal:
                 if self.retry_after is None:
                     tail = "Wait before retrying."
                 else:
-                    tail = f"Retry after {_format_number(self.retry_after)} seconds."
+                    tail = f"Retry after {format_number(self.retry_after)} seconds."
             case Action.REVALIDATE_STATE:
                 tail = "Re-read the current state before trying again."
             case Action.PROVIDE_CREDENTIALS:
-                tail = "Credentials are needed; a person must provide them."
+                tail = f"Credentials are needed{who}; a person must provide them."
+                named = True
             case Action.REQUEST_BROADER_SCOPE:
                 scopes = f" ({', '.join(self.required_scopes)})" if self.required_scopes else ""
-                tail = f"A broader scope is needed{scopes}; the user must consent."
+                tail = f"A broader scope is needed{scopes}{who}; the user must consent."
+                named = True
             case Action.REQUEST_APPROVAL:
-                who = f" (from {self.grantable_by})" if self.grantable_by else ""
                 tail = f"Approval is needed{who}."
+                named = True
             case Action.CONTACT_SERVICE_OWNER:
                 tail = "Contact the service owner; this cannot be resolved automatically."
+        if who and not named:
+            tail += f" What is missing can be granted{who}."
         return head + tail
