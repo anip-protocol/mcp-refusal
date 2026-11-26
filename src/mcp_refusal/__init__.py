@@ -1,5 +1,13 @@
 """Reference implementation of the dev.anip/refusal MCP extension."""
 
+from mcp_refusal.client import (
+    OnRefusal,
+    RecoveryPolicy,
+    RefusalClientExtension,
+    call_with_recovery,
+    parse_refusal,
+    server_supports,
+)
 from mcp_refusal.model import (
     AUTOMATABLE,
     IDENTIFIER,
@@ -27,4 +35,10 @@ __all__ = [
     "RefusalExtension",
     "Refused",
     "refusal_result",
+    "OnRefusal",
+    "RecoveryPolicy",
+    "RefusalClientExtension",
+    "call_with_recovery",
+    "parse_refusal",
+    "server_supports",
 ]
