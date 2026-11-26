@@ -11,6 +11,7 @@ from mcp_refusal.model import (
     RecoveryClass,
     Refusal,
 )
+from mcp_refusal.server import Guard, RefusalExtension, Refused, refusal_result
 
 __all__ = [
     "AUTOMATABLE",
@@ -22,4 +23,8 @@ __all__ = [
     "MalformedRefusal",
     "RecoveryClass",
     "Refusal",
+    "Guard",
+    "RefusalExtension",
+    "Refused",
+    "refusal_result",
 ]
