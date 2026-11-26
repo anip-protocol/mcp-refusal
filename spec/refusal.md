@@ -6,7 +6,7 @@ When an MCP tool refuses a call, the client gets `isError: true` and free text. 
 
 The extension is built for MCP protocol revision 2026-07-28. A Python reference implementation is in this repository under `src/mcp_refusal/`.
 
-The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY in the sections Negotiation, Validation, Actions and recovery classes, Server rules and Client rules are to be read as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
+The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY in the sections Negotiation, The object, Validation, Actions and recovery classes, Server rules and Client rules are to be read as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 
 ## Negotiation
 
@@ -15,11 +15,11 @@ The extension identifier is `dev.anip/refusal`. Its settings carry a revision, s
 - A server that supports the extension lists it in its capabilities: `capabilities.extensions["dev.anip/refusal"] = {"revision": "0.1"}`.
 - A client that supports it lists it in the client capabilities it sends: `capabilities.extensions["dev.anip/refusal"] = {"revision": "0.1"}`.
 - A server MUST attach the refusal object only to results for a client that listed the extension. For other clients it returns the same error result without the object.
-- A peer that sees a different `revision` treats the extension as not supported. A server attaches the object only when the client advertised the same revision. A client reads objects only from a server that advertised the same revision.
+- A peer that sees a different `revision` MUST treat the extension as not supported. A server MUST NOT attach the object unless the client advertised the same revision. A client MUST NOT read objects from a server that did not advertise the same revision.
 
 ## The object
 
-The object is at `CallToolResult._meta["dev.anip/refusal"]`, on a result with `isError: true`. The result's `resultType` is `"complete"`; a 2026-07-28 client assumes that value when the field is absent. An object on a result without `isError: true` is not a refusal.
+A server MUST put the object at `CallToolResult._meta["dev.anip/refusal"]`, on a result with `isError: true`. The result's `resultType` MUST be `"complete"`; a 2026-07-28 client assumes that value when the field is absent. A client MUST NOT treat an object on a result without `isError: true` as a refusal.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
@@ -32,7 +32,9 @@ The object is at `CallToolResult._meta["dev.anip/refusal"]`, on a result with `i
 
 Recommended `type` values: `rate_limited`, `temporarily_unavailable`, `insufficient_scope`, `invalid_credentials`, `approval_required`, `stale_state`, `policy_denied`, `forbidden`.
 
-There is no `retry` field. The recovery class already says whether a client may retry on its own, and a second field that says the same thing would invite contradictions such as `wait_and_retry` with `retry: false`.
+`recoveryClass` is determined by `action`, and it stays anyway. Clients route on the class, so the object can be read without the mapping table, and strict validation means it cannot disagree with `action`: a mismatched pair is malformed.
+
+There is no `retry` field. The recovery class already says whether a client may retry on its own. A `retry` flag would also carry a meaning of its own that the class does not, so a mismatch could not be detected: a client could not tell whether `wait_and_retry` with `retry: false` is a contradiction or a second statement.
 
 There is no free-text field. The human explanation is the result's text content, so there is one source of prose (see server rule 2).
 
@@ -60,12 +62,14 @@ An object is malformed if any of these holds:
 - The pair does not follow the mapping.
 - A field not in the table appears (for example `retry`).
 - An optional field is present with the value `null`.
-- `retryAfter` appears with an action other than `wait_and_retry`, or is not a number, or is negative or not finite.
+- `retryAfter` appears with an action other than `wait_and_retry`, or is not a number, or is negative, or is not finite as an IEEE 754 double (an integer too large for a double counts as not finite).
 - `requiredScopes` appears with an action other than `request_broader_scope`, or is not a list of 1 to 32 strings.
 - `type` is not a short slug: it does not match `^[a-z][a-z0-9_]{0,63}$`.
-- `grantableBy` or a scope is empty, is longer than 200 characters, or contains a control character (U+0000 to U+001F or U+007F; a newline is one).
+- `grantableBy` or a scope is empty, is longer than 200 characters, or contains a control character.
 
-Bounding the strings keeps the object from becoming the free-text channel it deliberately lacks. Strict rules are simpler to test and leave less for a hostile server to play with.
+A control character here is any character in Unicode general category Cc (U+0000 to U+001F and U+007F to U+009F; a newline is one), Zl (U+2028) or Zp (U+2029), and the bidirectional controls U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069.
+
+The bounds keep each string to one line of display data. They do not make a string safe to obey: a short string on one line can still be an instruction, and client rule 5 still applies. Strict rules are simpler to test and leave less for a hostile server to play with.
 
 ## Actions and recovery classes
 
@@ -94,7 +98,7 @@ The seven actions come from [ANIP section 4.5](https://github.com/anip-protocol/
 3. **Only to clients that advertised the extension.** See Negotiation.
 4. **Refuse only when something outside the call must change.** If the calling user can supply what is missing in the same session (a confirmation, a missing value), the server SHOULD use MCP's input-required flow (elicitation), not a refusal. A refusal is for when something outside the call has to change: time passing, credentials or scopes, someone else's approval, the server's state, the service owner.
 5. **Disclose no more than needed.** `type` and `grantableBy` can reveal who approves things or that a resource exists. A server SHOULD name roles rather than people in `grantableBy`. It MAY return a plain error without the object wherever a refusal would leak something the caller may not know.
-6. **Point to OAuth, don't duplicate it.** Over Streamable HTTP, when the request lacks a scope the server can determine before the tool runs, the server SHOULD answer with MCP's 403 `insufficient_scope` challenge, not a tool refusal. A `request_broader_scope` refusal is for transports without that layer (stdio) and for decisions only known inside the tool (for example ones that depend on the arguments). If both appear for one call, `requiredScopes` MUST match the challenge's scopes.
+6. **Point to OAuth, don't duplicate it.** Over Streamable HTTP, when the request lacks a scope the server can determine before the tool runs, the server SHOULD answer with MCP's 403 `insufficient_scope` challenge, not a tool refusal. A `request_broader_scope` refusal is for transports without that layer (stdio) and for decisions only known inside the tool (for example ones that depend on the arguments). If a tool can produce both for the same missing scope, `requiredScopes` MUST match the challenge's scopes.
 
 ## Client rules
 
@@ -207,11 +211,13 @@ failed to create issue: GitHub secondary rate limit exceeded. Wait before retryi
 }
 ```
 
-Other API errors fall through to go-github's generic format, `<message>: <METHOD> <URL>: <status> <reason> [...]`. A 403 for a missing permission:
+Other API errors fall through to go-github's generic format, `<message>: <METHOD> <URL>: <status> <reason> [...]`. A 403 for a missing permission has this shape; the exact message in `<reason>` depends on the token type:
 
 ```text
-failed to list teams: GET https://api.github.com/orgs/example-org/teams: 403 Resource not accessible by personal access token []
+failed to list teams: GET https://api.github.com/orgs/example-org/teams: 403 <reason> []
 ```
+
+The object below names a classic OAuth scope, `read:org`, as an example; values illustrative, not a capture:
 
 ```json refusal
 {
@@ -250,7 +256,7 @@ A field not in the table:
 }
 ```
 
-A control character in `grantableBy`. The string is display data, and the bounds keep it from carrying a message:
+A control character in `grantableBy`. The bounds keep each string to one line of display data. They do not make it safe to obey; client rule 5 still applies:
 
 ```json malformed
 {
