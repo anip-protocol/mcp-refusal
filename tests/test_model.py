@@ -66,3 +66,60 @@ def test_text_names_the_recovery(action):
 
 def test_text_states_retry_after():
     assert "30 seconds" in Refusal(type="rate_limited", action=Action.WAIT_AND_RETRY, retry_after=30).text()
+
+
+SCOPE = {"type": "t", "action": "request_broader_scope", "recoveryClass": "authorize_then_retry"}
+
+
+@pytest.mark.parametrize("data", [
+    {**BASE, "retryAfter": None}, {**BASE, "grantableBy": None},
+    {**SCOPE, "requiredScopes": None}, {**BASE, "grantableBy": ""},
+    {**SCOPE, "requiredScopes": [""]}, {**SCOPE, "requiredScopes": [3]},
+    {**SCOPE, "requiredScopes": ["s" * 201]}, {**SCOPE, "requiredScopes": ["a\nb"]},
+    {k: v for k, v in BASE.items() if k != "type"},
+    {k: v for k, v in BASE.items() if k != "action"},
+    {k: v for k, v in BASE.items() if k != "recoveryClass"}])
+def test_malformed_strict(data):
+    with pytest.raises(MalformedRefusal):
+        Refusal.from_wire(data)
+
+
+def test_empty_values_rejected_by_constructor():
+    with pytest.raises(MalformedRefusal):
+        Refusal(type="t", action=Action.REQUEST_APPROVAL, grantable_by="")
+    with pytest.raises(MalformedRefusal):
+        Refusal(type="t", action=Action.REQUEST_BROADER_SCOPE, required_scopes=("",))
+    with pytest.raises(MalformedRefusal):
+        Refusal(type="t", action="jump")
+
+
+@pytest.mark.parametrize("n", [1, 32])
+def test_scope_count_bounds_accepted(n):
+    r = Refusal.from_wire({**SCOPE, "requiredScopes": ["s"] * n})
+    assert len(r.required_scopes) == n
+
+
+def test_retry_after_zero_accepted():
+    assert Refusal.from_wire({**BASE, "retryAfter": 0}).retry_after == 0
+
+
+@pytest.mark.parametrize("refusal,expected", [
+    (Refusal(type="t", action=Action.RETRY_NOW), "Refused: t. Retry now."),
+    (Refusal(type="t", action=Action.WAIT_AND_RETRY), "Refused: t. Wait before retrying."),
+    (Refusal(type="t", action=Action.WAIT_AND_RETRY, retry_after=30),
+     "Refused: t. Retry after 30 seconds."),
+    (Refusal(type="t", action=Action.REVALIDATE_STATE),
+     "Refused: t. Re-read the current state before trying again."),
+    (Refusal(type="t", action=Action.PROVIDE_CREDENTIALS),
+     "Refused: t. Credentials are needed; a person must provide them."),
+    (Refusal(type="t", action=Action.REQUEST_BROADER_SCOPE, required_scopes=("a", "b")),
+     "Refused: t. A broader scope is needed (a, b); the user must consent."),
+    (Refusal(type="t", action=Action.REQUEST_BROADER_SCOPE),
+     "Refused: t. A broader scope is needed; the user must consent."),
+    (Refusal(type="t", action=Action.REQUEST_APPROVAL, grantable_by="role:x"),
+     "Refused: t. Approval is needed (from role:x)."),
+    (Refusal(type="t", action=Action.REQUEST_APPROVAL), "Refused: t. Approval is needed."),
+    (Refusal(type="t", action=Action.CONTACT_SERVICE_OWNER),
+     "Refused: t. Contact the service owner; this cannot be resolved automatically.")])
+def test_text_exact(refusal, expected):
+    assert refusal.text() == expected

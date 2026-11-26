@@ -60,6 +60,8 @@ class MalformedRefusal(ValueError):
 def _bounded_string(value: Any, name: str) -> str:
     if not isinstance(value, str):
         raise MalformedRefusal(f"{name} must be a string")
+    if not value:
+        raise MalformedRefusal(f"{name} must not be empty")
     if len(value) > _MAX_STRING:
         raise MalformedRefusal(f"{name} is longer than {_MAX_STRING} characters")
     if _CONTROL_RE.search(value):
@@ -148,6 +150,9 @@ class Refusal:
             raise MalformedRefusal(f"unknown action {action_value!r}") from None
         if data["recoveryClass"] != MAPPING[action].value:
             raise MalformedRefusal("recoveryClass does not match action")
+        for name in ("retryAfter", "requiredScopes", "grantableBy"):
+            if name in data and data[name] is None:
+                raise MalformedRefusal(f"{name} must not be null")
         scopes = data.get("requiredScopes")
         if scopes is not None:
             if not isinstance(scopes, list):
