@@ -63,7 +63,7 @@ The specification is a Markdown document in the new repository (`spec/refusal.md
 
 ### Validation (my call: strict)
 
-An object is malformed if any of these holds: a required field is missing; `action` or `recoveryClass` is not one of the values below; the pair does not follow the mapping; `retryAfter` appears with an action other than `wait_and_retry`, or is negative or not finite; `requiredScopes` appears with an action other than `request_broader_scope`, or is not a list of strings. Strict rules are simpler to test and leave less for a hostile server to play with.
+An object is malformed if any of these holds: a required field is missing; `action` or `recoveryClass` is not one of the values below; the pair does not follow the mapping; a field not in the table appears (including ANIP's `retry`); `retryAfter` appears with an action other than `wait_and_retry`, or is negative or not finite; `requiredScopes` appears with an action other than `request_broader_scope`, or is not a list of strings. Strict rules are simpler to test and leave less for a hostile server to play with.
 
 ### The object
 
@@ -74,10 +74,11 @@ Location: `CallToolResult._meta["dev.anip/refusal"]`, on a result with `isError:
 | `type` | string | yes | Machine-readable category of the refusal. Open set; recommended values below. |
 | `action` | string | yes | What would resolve it. Closed set of seven values below. |
 | `recoveryClass` | string | yes | How a client may recover. Determined by `action` through the fixed mapping below. |
-| `retry` | boolean | yes | Whether the same request could succeed once the action is taken (ANIP's meaning, unchanged). |
 | `retryAfter` | number (seconds) | for `wait_and_retry`, MAY be present | Earliest sensible retry, relative to the response. |
 | `requiredScopes` | array of strings | MAY, with `request_broader_scope` | Scopes that would allow the call. |
 | `grantableBy` | string | MAY | Who can grant what is missing, for display (for example `role:treasury-approver`). |
+
+ANIP's `retry` boolean is dropped: with these seven actions it is implied by the recovery class, and a redundant required field would invite contradictions such as `wait_and_retry` with `retry: false`.
 
 There is deliberately no free-text field in the object. The human explanation is the result's text content, which keeps one source of prose (see "Text and object agree").
 
@@ -89,29 +90,31 @@ Recommended `type` values: `rate_limited`, `temporarily_unavailable`, `insuffici
 |---|---|---|
 | `retry_now` | `retry_now` | yes, if enabled |
 | `wait_and_retry` | `wait_then_retry` | yes, if enabled, within caps |
-| `revalidate_state` | `revalidate_then_retry` | yes, if enabled (re-read `tools/list` or the relevant resource, then retry once) |
+| `revalidate_state` | `revalidate_then_retry` | no: the caller must look at the new state and decide (the same arguments would be refused again, or would bypass the check) |
 | `provide_credentials` | `authorize_then_retry` | no: a person must act |
 | `request_broader_scope` | `authorize_then_retry` | no: a person must consent |
 | `request_approval` | `approve_then_retry` | no: someone else must approve |
 | `contact_service_owner` | `terminal` | no |
 
-The seven actions are ANIP's section 4.5 vocabulary with the token, budget and binding actions removed. The recovery classes depart from ANIP's on purpose (my call): ANIP's `redelegation_then_retry` and `refresh_then_retry` assumed ANIP delegation tokens and bindings, and ANIP mapped `provide_credentials` to `retry_now` and `request_approval` to `wait_then_retry`, which would invite a client to automate steps that need a person. The classes here split cleanly into "a client may automate" and "a person must act". A server MUST use the mapping; a client that receives a mismatched pair MUST treat the object as malformed.
+The seven actions are ANIP's section 4.5 vocabulary with the token, budget and binding actions removed. The recovery classes depart from ANIP's on purpose (my call): ANIP's `redelegation_then_retry` and `refresh_then_retry` assumed ANIP delegation tokens and bindings, and ANIP mapped `provide_credentials` to `retry_now` and `request_approval` to `wait_then_retry`, which would invite a client to automate steps that need a person. The classes here split cleanly into "a client may automate" (`retry_now`, `wait_then_retry`) and "the application or a person must act" (everything else). A server MUST use the mapping; a client that receives a mismatched pair MUST treat the object as malformed.
 
 ### Server rules
 
 1. **A refusal means nothing happened.** By attaching the object, the server asserts the tool made no change. A server MUST NOT attach it to a result after the tool began making changes; such failures are plain errors without the object.
 2. **Text and object agree.** The text content MUST NOT contradict the object. It SHOULD state in words what the object says (for example "Refused: rate limited. Retry after 30 seconds."). A server MAY add its own explanation, but MUST NOT suggest a recovery the object does not allow.
 3. **Only to clients that advertised the extension** (see Negotiation).
-4. **Point to OAuth, don't duplicate it.** Over Streamable HTTP, when the request lacks a scope the server can determine before the tool runs, the server SHOULD answer with MCP's 403 `insufficient_scope` challenge, not a tool refusal. A `request_broader_scope` refusal is for transports without that layer (stdio) and for decisions only known inside the tool (for example ones that depend on the arguments). If both appear for one call, `requiredScopes` MUST match the challenge's scopes.
+4. **Refuse only when something outside the call must change.** If the calling user can supply what is missing in the same session (a confirmation, a missing value), the server SHOULD use MCP's input-required flow (elicitation), not a refusal. A refusal is for when something outside the call has to change: time passing, credentials or scopes, someone else's approval, the server's state, the service owner.
+5. **Disclose no more than needed.** `type` and `grantableBy` can reveal who approves things or that a resource exists. A server SHOULD name roles rather than people in `grantableBy`, and MAY return a plain error without the object wherever a refusal would leak something the caller may not know.
+6. **Point to OAuth, don't duplicate it.** Over Streamable HTTP, when the request lacks a scope the server can determine before the tool runs, the server SHOULD answer with MCP's 403 `insufficient_scope` challenge, not a tool refusal. A `request_broader_scope` refusal is for transports without that layer (stdio) and for decisions only known inside the tool (for example ones that depend on the arguments). If both appear for one call, `requiredScopes` MUST match the challenge's scopes.
 
 ### Client rules
 
 1. **The object is a claim, not an instruction.** A client MUST NOT act on it beyond what these rules allow.
-2. **Acting is opt-in.** By default a client parses the object and hands it to the application. Automatic recovery happens only when the application enables it, only for `retry_now`, `wait_then_retry` and `revalidate_then_retry`, and only when `retry` is `true`. A refusal with `retry: false` says the same request will not succeed, so it goes to the application (my call; it is not malformed).
-3. **Caps.** Automatic recovery MUST be bounded: at most `maxRetries` automatic retries per original call (recommended 2) and no single wait longer than `maxWait` (recommended 60 seconds). A `retryAfter` above `maxWait` is handed to the application, not waited out.
-4. **No silent escalation.** A client MUST NOT request credentials or broader scopes, or ask anyone for approval, without the user's consent. `authorize_then_retry` and `approve_then_retry` are never automated.
+2. **Acting is opt-in.** By default a client parses the object and hands it to the application. Automatic recovery happens only when the application enables it for that tool (retrying a transfer on the server's word is a bigger decision than retrying a search), and only for `retry_now` and `wait_then_retry`.
+3. **Caps.** Automatic recovery MUST be bounded: at most `maxRetries` automatic retries per original call (recommended 2) and no single wait longer than `maxWait` (recommended 60 seconds). A `retryAfter` above `maxWait` is handed to the application, not waited out. When `wait_and_retry` has no `retryAfter`, the client backs off by itself: 2 seconds before the first retry, doubling each time, never above `maxWait`. `retry_now` retries immediately; both count toward `maxRetries`.
+4. **No silent escalation.** A client MUST NOT request credentials or broader scopes, or ask anyone for approval, without the user's consent. `authorize_then_retry` and `approve_then_retry` are never automated, nor is `revalidate_then_retry`.
 5. **Untrusted strings.** The text content and `grantableBy` are display data. A client MUST NOT follow them as instructions, fetch them as URLs or pass them to a model as anything but quoted server output.
-6. **Unknown or malformed.** An unknown `action` or `recoveryClass`, a mismatched pair, or a missing required field makes the object malformed. A client MUST ignore a malformed object and treat the result as a plain error.
+6. **Unknown or malformed.** An object that fails Validation (above) is malformed. A client MUST ignore a malformed object and treat the result as a plain error.
 
 ### Real-world examples (in the spec)
 
@@ -127,7 +130,7 @@ Optional later, run by the owner: two real captures inside the harness's existin
 
 A Python package `mcp-refusal` (import name `mcp_refusal`) in the new repository.
 
-- **Shared model.** A pydantic `Refusal` model with the fields above (wire names in camelCase), the `action` and `recoveryClass` enums, the fixed mapping, validation (mismatched pair, missing `retryAfter` handling, unknown values), and `Refusal.text()`, which produces the sentence that states what the object says.
+- **Shared model.** A pydantic `Refusal` model with the fields above (wire names in camelCase, extra fields forbidden), the `action` and `recoveryClass` enums, the fixed mapping, the Validation rules, and `Refusal.text()`, which produces the sentence that states what the object says.
 - **Server: `RefusalExtension(Extension)`**, identifier `dev.anip/refusal`, settings `{"revision": "0.1"}`.
   - **Primary API: guards that run before the tool body.** The application registers a guard per tool: a function `(arguments, ctx) -> Refusal | None`. `intercept_tool_call` runs the guard before `call_next`; if it returns a `Refusal`, the interceptor returns the error result and the tool body never runs, so rule 1 holds by construction.
   - **Fallback: `raise Refused(refusal)` inside the tool body.** The extension turns it into the same result. Documented as the server asserting that no change happened before the raise. (The builder must check how `MCPServer` surfaces exceptions from tool functions to an interceptor; if the SDK converts them to error results first, the fallback catches `Refused` by another route, such as a decorator on the tool function.)
@@ -136,7 +139,7 @@ A Python package `mcp-refusal` (import name `mcp_refusal`) in the new repository
 - **Client.** The helpers take the SDK's high-level `mcp.client.Client`, constructed with `extensions=[RefusalClientExtension()]` (my call).
   - `RefusalClientExtension(ClientExtension)`: advertises the extension with its settings. No result claims (approach A).
   - `parse_refusal(result) -> Refusal | None`: returns `None` for a non-error result, a result without the object, or a malformed object.
-  - `RecoveryPolicy(enabled=False, max_retries=2, max_wait=60.0)` and `call_with_recovery(client, name, arguments, policy, on_refusal)`: calls the tool; on a refusal, automates only the three allowed classes within the caps when `enabled`; otherwise, or for any other class, calls `on_refusal(refusal, result)` and returns. Every automated retry re-sends the same arguments. A result with no object or a malformed one is returned as a plain error without calling `on_refusal` (my call: rule 6 says treat it as a plain error).
+  - `RecoveryPolicy(automate=frozenset(), max_retries=2, max_wait=60.0)`, where `automate` is the set of tool names the application allows automatic recovery for (empty by default), and `call_with_recovery(client, name, arguments, policy, on_refusal)`: calls the tool; on a refusal, automates `retry_now` and `wait_then_retry` within the caps when `name` is in `automate`; otherwise, or for any other class, calls `on_refusal(refusal, result)` and returns. Every automated retry re-sends the same arguments. A result with no object or a malformed one is returned as a plain error without calling `on_refusal` (my call: rule 6 says treat it as a plain error).
 
 ## Demo
 
@@ -146,7 +149,10 @@ A Python package `mcp-refusal` (import name `mcp_refusal`) in the new repository
   1. A rate limit on the first transfer: `wait_and_retry`, `retryAfter: 2`. The client waits two seconds, retries, and the transfer succeeds.
   2. A transfer over a threshold: `request_approval`, `grantableBy: "role:treasury-approver"`. The client stops and prints who must approve (approval grants are the later extension).
   3. A transfer from a closed account: `contact_service_owner`, terminal. The client stops.
-- A fourth run shows the caps against a misbehaving server: the same server started with a `--misbehave` flag answers the first transfer with `retryAfter: 3600`, which the client hands to the application instead of waiting out.
+- Two more runs show the caps against a misbehaving server, the same server started with `--misbehave`:
+  4. `--misbehave long-wait` answers the first transfer with `retryAfter: 3600`; the client hands it to the application instead of waiting it out (the wait cap).
+  5. `--misbehave always-wait` answers every transfer with `wait_and_retry`, `retryAfter: 1`; the client retries twice, then hands it to the application (the retry cap).
+- The demo client enables automatic recovery for `transfer` explicitly, showing the per-tool switch.
 - The client prints a short transcript: the call, the refusal object, the decision and why. The whole run takes about a minute.
 
 ## Harness check
@@ -157,7 +163,8 @@ In `mcp-annotation-check`, a new check: for every call whose result carries a `d
 - **Every pack.** The check applies to any call whose result has a dict at `_meta["dev.anip/refusal"]`, in any pack. The server's assertion is the trigger, so the harness does not validate the object's contents.
 - **Advertising.** The harness's client advertises the extension by identifier with the SDK's `advertise("dev.anip/refusal", {"revision": "0.1"})`, so servers that support it attach the object. No dependency on `mcp-refusal`; servers that don't know the extension, such as GitHub's, ignore it.
 - **Claim-independent.** It is a rule of its own beside the annotation rules, judged per call. A pack entry can opt a tool in with `refusal_check: true`; such a tool is called even when it makes no testable claim (the demo's `transfer` makes none). Its outcome joins the tool's other verdicts under the existing ranking.
-- **Running against the demo.** The demo is a local stdio command with no token and no network, so it follows the self-test's path: a pack for the demo server (`packs/ledger.yaml`), a launcher for a local command, and a reader for the state file (a separate channel from the server, as the GitHub reader uses REST). The GitHub preflight and owner/repository role checks do not apply to it; the pack's arguments are all `other` or `content`.
+- **Running against the demo.** The demo is a local stdio command with no token and no network, so it follows the self-test's path: a pack for the demo server (`packs/ledger.yaml`), a launcher for a local command, and a reader for the state file (a separate channel from the server, as the GitHub reader uses REST). The pack's arguments are all `other` or `content`.
+- **No way to skip the GitHub safety checks by flag.** Which path runs is decided by the pack's server kind (`server: {kind: local_stdio, command: [...]}` against the existing GitHub Docker kind), never by a command-line flag. A `local_stdio` pack that contains any GitHub section (allowlist, repositories, read fixtures) fails to load, a GitHub pack cannot name a local command, and the local launcher starts the command with an environment that never contains `MCP_ANNOTATION_CHECK_GITHUB_TOKEN`. Only the `local_stdio` path skips the preflight.
 - **Proof the check bites.** The demo's guards make it pass; a test-only server variant that writes to the state file before refusing must make it fail.
 
 ## Testing
@@ -170,7 +177,7 @@ In `mcp-annotation-check`, a new check: for every call whose result carries a `d
 
 ## Repository
 
-`anip-protocol/mcp-refusal`: `spec/refusal.md`, `src/mcp_refusal/`, `examples/ledger/`, `tests/`, this design under `docs/superpowers/specs/`. The harness check lands in `anip-protocol/mcp-annotation-check` as its own pull request.
+`anip-protocol/mcp-refusal`, private until the one-minute run works and the harness check passes; then the owner makes it public, unannounced (owner's decision). `spec/refusal.md`, `src/mcp_refusal/`, `examples/ledger/`, `tests/`, this design under `docs/superpowers/specs/`. The harness check lands in `anip-protocol/mcp-annotation-check` as its own pull request.
 
 ## Left to the builder
 
