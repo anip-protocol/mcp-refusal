@@ -5,9 +5,11 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
+from pydantic import Strict
 
 from mcp_refusal import Action, Refusal, RefusalExtension
 
@@ -62,7 +64,7 @@ def guard(arguments: dict, ctx) -> Refusal | None:
 
 
 @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
-def transfer(from_account: str, to_account: str, amount: int) -> str:
+def transfer(from_account: str, to_account: str, amount: Annotated[int, Strict()]) -> str:
     """Move money between two accounts."""
     state = load()
     if amount <= 0:

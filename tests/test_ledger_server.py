@@ -34,6 +34,8 @@ def run(tmp_path, **arguments):
         dict(from_account="alice", to_account="bob", amount=-5000),
         dict(from_account="alice", to_account="bob", amount=0),
         dict(from_account="alice", to_account="bob", amount="ten"),
+        dict(from_account="alice", to_account="bob", amount="5000"),
+        dict(from_account="alice", to_account="bob", amount=5000.0),
         dict(from_account="alice", to_account="nobody", amount=5),
         dict(from_account="nobody", to_account="bob", amount=5),
         dict(from_account="alice", to_account="closed", amount=5),
@@ -67,3 +69,36 @@ def test_successful_transfer_writes_balances(tmp_path):
     after = json.loads(state.read_text())
     assert after["alice"] == 4900 and after["bob"] == 100 and after["closed"] == ["dave"]
     assert [p.name for p in tmp_path.iterdir()] == ["ledger.json"]
+
+
+def test_int_over_limit_still_needs_approval(tmp_path):
+    state = tmp_path / "ledger.json"
+    state.write_text(json.dumps(INITIAL))
+
+    async def call():
+        params = StdioServerParameters(
+            command=sys.executable, args=[str(SERVER), "--state", str(state)]
+        )
+        async with Client(params) as client:
+            return await client.call_tool(
+                "transfer", dict(from_account="alice", to_account="bob", amount=5000)
+            )
+
+    result = anyio.run(call)
+    assert result.is_error and "approval_required" in result.content[0].text
+    assert json.loads(state.read_text()) == INITIAL
+
+
+def test_amount_schema_is_integer(tmp_path):
+    state = tmp_path / "ledger.json"
+    state.write_text(json.dumps(INITIAL))
+
+    async def schema():
+        params = StdioServerParameters(
+            command=sys.executable, args=[str(SERVER), "--state", str(state)]
+        )
+        async with Client(params) as client:
+            tools = (await client.list_tools()).tools
+            return tools[0].input_schema["properties"]["amount"]
+
+    assert anyio.run(schema)["type"] == "integer"
