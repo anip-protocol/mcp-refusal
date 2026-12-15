@@ -18,7 +18,7 @@
 - Wire field names: `type`, `action`, `recoveryClass`, `retryAfter`, `requiredScopes`, `grantableBy`. No other field is allowed (no `retry`, no free text).
 - Bounded strings: `type` matches `^[a-z][a-z0-9_]{0,63}$`; `grantableBy` and each scope are at most 200 characters with no control character (`\x00`–`\x1f`, `\x7f`); `requiredScopes` holds 1 to 32 items.
 - Revision: a server attaches the object only for a client that advertised `revision` `"0.1"`; the client helper reads objects only from a server that advertised `"0.1"`.
-- The word "Refused:" begins a result's text only when the result carries the object.
+- The word "Refused:" begins a result's text only when the result is a refusal: one that carries the object, or the same refusal sent without the object to a client that did not advertise the extension (design, Negotiation: "the same error result without the object"). Results that are not refusals, such as a failed guard, never start with it.
 - Actions and classes exactly as the design's table; automatable classes are only `retry_now` and `wait_then_retry`.
 - Client defaults: `max_retries=2`, `max_wait=60.0` seconds; backoff without `retryAfter`: 2 s, doubling, never above `max_wait`; automation off unless the tool name is in `RecoveryPolicy.automate`.
 - Tests never touch the network; in-process tests use `Client(server)` with an `MCPServer` instance.
